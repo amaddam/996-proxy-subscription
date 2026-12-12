@@ -1,6 +1,6 @@
 # Subscription converter
 
-GitHub Actions fetches two upstream subscriptions every six hours, converts them into static v2rayN share-link subscriptions, and deploys the generated files to Cloudflare Workers Static Assets. Static asset requests are served without invoking Worker JavaScript.
+GitHub Actions fetches the active Clash subscription every six hours, converts them into static v2rayN share-link subscriptions, and deploys the generated files to Cloudflare Workers Static Assets. Static asset requests are served without invoking Worker JavaScript.
 
 ## One-time setup
 
@@ -19,7 +19,7 @@ Find the Account ID in the Cloudflare dashboard.
 Open **Settings → Secrets and variables → Actions** and add:
 
 - `CLASH_SUB_URL`: `https://996chat.com/ClashRPzlPmfQIB8s.yaml`
-- `OTHER_SUB_URL`: `https://996chat.com/otherROk20sM4l5.yaml`
+- `OTHER_SUB_URL`: paused; no longer required by the workflow.
 - `CLOUDFLARE_ACCOUNT_ID`: your Cloudflare Account ID.
 - `CLOUDFLARE_API_TOKEN`: the Cloudflare API token.
 
@@ -32,7 +32,7 @@ Run **Actions → Update subscriptions → Run workflow**, or wait for the six-h
 The expected URLs are:
 
 - `https://proxy-subscription-996.<your-workers-subdomain>.workers.dev/clash.txt`
-- `https://proxy-subscription-996.<your-workers-subdomain>.workers.dev/other.txt`
+- `other.txt` is paused and is no longer published.
 
 Add these URLs to v2rayN as ordinary subscriptions; leave v2rayN's subscription conversion target unset.
 
