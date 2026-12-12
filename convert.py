@@ -154,11 +154,24 @@ def main():
         source = os.getenv(key, "").strip()
         if not source:
             raise ValueError("Missing repository secret: " + key)
-        with urlopen(Request(source, headers={"User-Agent":"Clash/1.18.0"}), timeout=45) as response:
-            raw = response.read(5000001)
-        if len(raw) > 5000000:
-            raise ValueError("Subscription too large")
-        links = parse(raw.decode("utf-8-sig"), visited={source})
+        links = None
+        for agent in ("Clash/1.18.0", "clash.meta", "Mozilla/5.0", "v2rayN"):
+            try:
+                with urlopen(Request(source, headers={"User-Agent": agent, "Accept": "*/*"}), timeout=45) as response:
+                    raw = response.read(5000001)
+                if len(raw) > 5000000:
+                    raise ValueError("Subscription too large")
+                try:
+                    links = parse(raw.decode("utf-8-sig"), visited={source})
+                except ValueError as exc:
+                    print("Source with", agent, "returned", len(raw), "bytes but no usable nodes:", type(exc).__name__)
+                    continue
+                print("Source with", agent, "returned usable nodes:", len(links))
+                break
+            except (OSError, UnicodeError) as exc:
+                print("Source fetch failed for", agent, ":", type(exc).__name__)
+        if not links:
+            raise ValueError("All upstream response variants lacked usable nodes; deployment skipped")
         content = base64.b64encode(("\n".join(links) + "\n").encode()).decode()
         (folder / filename).write_text(content + "\n", encoding="utf-8")
         print(filename + ": converted " + str(len(links)) + " nodes")
