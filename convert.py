@@ -117,16 +117,21 @@ def parse(data, allow_providers=True):
                 url = str(provider["url"])
                 if not url.startswith("https://"):
                     raise ValueError("Proxy provider URL must use HTTPS")
-                try:
-                    with urlopen(Request(url, headers={"User-Agent": "clash.meta", "Accept": "*/*"}), timeout=45) as response:
-                        raw = response.read(5_000_001)
-                    if len(raw) > 5_000_000:
-                        raise ValueError("Proxy provider file too large")
-                    provider_links = parse(raw.decode("utf-8-sig"), allow_providers=False)
-                    links.extend(provider_links)
-                    print("Proxy provider converted:", len(provider_links), "nodes")
-                except Exception as exc:
-                    print("Proxy provider failed:", type(exc).__name__)
+                from urllib.parse import urlparse
+                print("Provider same host as source:", urlparse(url).netloc == urlparse(os.getenv("CLASH_SUB_URL", "")).netloc)
+                for agent in ("clash.meta", "Clash", "Clash-Verge", "v2rayN", "Mozilla/5.0"):
+                    try:
+                        with urlopen(Request(url, headers={"User-Agent": agent, "Accept": "*/*"}), timeout=25) as response:
+                            raw = response.read(5_000_001)
+                        if len(raw) > 5_000_000:
+                            raise ValueError("Provider file too large")
+                        provider_links = parse(raw.decode("utf-8-sig"), allow_providers=False)
+                        links.extend(provider_links)
+                        print("Proxy provider converted:", len(provider_links), "nodes")
+                        break
+                    except Exception as exc:
+                        print("Proxy provider with", agent, "failed:", type(exc).__name__)
+
     links = list(dict.fromkeys(links))
     if not links:
         raise ValueError("No supported nodes found; YAML proxy count: " + str(len(nodes)) + "; proxy types: " + str(sorted({str(p.get("type", "<missing>")) for p in nodes if isinstance(p, dict)})))
