@@ -56,7 +56,12 @@ def uri(p):
         return typ + "://" + quote(str(key), safe="") + "@" + host + ":" + str(port) + "?" + urlencode(params) + "#" + name
     return None
 
-def parse(data, allow_providers=True):
+def parse(data, depth=0, visited=None):
+    # Prevent cyclic or excessively nested third-party provider references.
+    if visited is None:
+        visited = set()
+    if depth > 3:
+        raise ValueError("Proxy provider nesting exceeds limit")
     # Support both Clash YAML and simple share-link subscriptions.
     try:
         document = yaml.safe_load(data)
@@ -105,34 +110,40 @@ def parse(data, allow_providers=True):
             raise ValueError("No supported share links or Clash/Surge proxies")
         return list(dict.fromkeys(links))
     links = list(dict.fromkeys(x for x in (uri(p) for p in nodes if isinstance(p, dict)) if x))
-    if allow_providers and isinstance(document, dict):
+    if isinstance(document, dict):
         providers = document.get("proxy-providers") or {}
         if isinstance(providers, dict):
             print("HTTP proxy provider count:", sum(
                 isinstance(v, dict) and v.get("type") == "http" and bool(v.get("url"))
                 for v in providers.values()))
-            for provider in providers.values():
-                if not isinstance(provider, dict) or provider.get("type") != "http" or not provider.get("url"):
-                    continue
-                url = str(provider["url"])
-                if not url.startswith("https://"):
-                    raise ValueError("Proxy provider URL must use HTTPS")
-                # A provider endpoint may itself return a Clash configuration.
-                # Do not recurse indefinitely or publish an empty subscription.
-                try:
-                    with urlopen(Request(url, headers={"User-Agent": "clash.meta", "Accept": "*/*"}), timeout=25) as response:
-                        raw = response.read(5_000_001)
-                    if len(raw) > 5_000_000:
-                        raise ValueError("Proxy provider file too large")
-                    provider_links = parse(raw.decode("utf-8-sig"), allow_providers=False)
-                    links.extend(provider_links)
-                    print("Proxy provider converted:", len(provider_links), "nodes")
-                except Exception as exc:
-                    print("Proxy provider failed:", type(exc).__name__)
+            if depth < 3:
+                for provider in providers.values():
+                    if not isinstance(provider, dict) or provider.get("type") != "http" or not provider.get("url"):
+                        continue
+                    url = str(provider["url"])
+                    if not url.startswith("https://"):
+                        print("Skipping non-HTTPS provider")
+                        continue
+                    if url in visited:
+                        print("Skipping cyclic provider reference")
+                        continue
+                    visited.add(url)
+                    try:
+                        with urlopen(Request(url, headers={"User-Agent": "clash.meta", "Accept": "*/*"}), timeout=25) as response:
+                            raw = response.read(5_000_001)
+                        if len(raw) > 5_000_000:
+                            raise ValueError("Proxy provider file too large")
+                        provider_links = parse(raw.decode("utf-8-sig"), depth=depth + 1, visited=visited)
+                        links.extend(provider_links)
+                        print("Proxy provider converted:", len(provider_links), "nodes")
+                    except (ValueError, OSError, UnicodeError) as exc:
+                        print("Proxy provider unavailable:", type(exc).__name__)
+            elif providers:
+                print("Provider nesting limit reached; skipping further providers")
 
     links = list(dict.fromkeys(links))
     if not links:
-        raise ValueError("No supported nodes found; YAML proxy count: " + str(len(nodes)) + "; proxy types: " + str(sorted({str(p.get("type", "<missing>")) for p in nodes if isinstance(p, dict)})))
+        raise ValueError("No usable nodes in upstream subscription or its providers; deployment stopped to preserve last published version")
     return links
 
 def main():
@@ -147,7 +158,7 @@ def main():
             raw = response.read(5000001)
         if len(raw) > 5000000:
             raise ValueError("Subscription too large")
-        links = parse(raw.decode("utf-8-sig"))
+        links = parse(raw.decode("utf-8-sig"), visited={source})
         content = base64.b64encode(("\n".join(links) + "\n").encode()).decode()
         (folder / filename).write_text(content + "\n", encoding="utf-8")
         print(filename + ": converted " + str(len(links)) + " nodes")
