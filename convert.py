@@ -106,7 +106,8 @@ def parse(data):
 def main():
     folder = Path("site")
     folder.mkdir(exist_ok=True)
-    for key, filename in (("CLASH_SUB_URL", "clash.txt"), ("OTHER_SUB_URL", "other.txt")):
+    # OTHER_SUB_URL is temporarily paused; publish only Clash.
+    for key, filename in (("CLASH_SUB_URL", "clash.txt"),):
         source = os.getenv(key, "").strip()
         if not source:
             raise ValueError("Missing repository secret: " + key)
@@ -125,7 +126,7 @@ def main():
         '<style>body{font:16px system-ui,sans-serif;max-width:540px;margin:15vh auto;padding:20px}'
         'a{display:block;margin:12px 0;padding:12px;border:1px solid #ddd;border-radius:8px;color:inherit;text-decoration:none}</style>'
         '</head><body><h2>订阅服务</h2><p>v2rayN 节点订阅</p>'
-        '<a href="./clash.txt">Clash</a><a href="./other.txt">Other</a></body></html>', encoding="utf-8")
+        '<a href="./clash.txt">Clash</a></body></html>', encoding="utf-8")
     (folder / ".nojekyll").write_text("", encoding="utf-8")
 
 if __name__ == "__main__":
