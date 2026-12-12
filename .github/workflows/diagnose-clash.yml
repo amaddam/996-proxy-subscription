@@ -1,0 +1,120 @@
+name: Diagnose fresh Clash core
+
+on:
+  push:
+    branches: [diagnose-clash-provider]
+    paths:
+      - '.github/workflows/diagnose-clash.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install official Mihomo
+        run: |
+          python -m pip install 'PyYAML==6.0.2'
+          curl -fsSL --max-time 60 https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-amd64-v1.19.34.gz -o mihomo.gz
+          echo '223fab877e5795ce780ba39902e5f0b1113c1256ae244a7160f1165e017e9ccc  mihomo.gz' | sha256sum -c -
+          gzip -dc mihomo.gz > mihomo
+          chmod +x mihomo
+          ./mihomo -v
+      - name: Test uncached profile and provider
+        env:
+          CLASH_SUB_URL: ${{ secrets.CLASH_SUB_URL }}
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, subprocess, tempfile, time, urllib.request
+          import yaml
+
+          source = os.environ["CLASH_SUB_URL"].strip()
+          if not source:
+              raise SystemExit("Missing subscription secret")
+
+          def read_profile(agent):
+              req = urllib.request.Request(source, headers={"User-Agent":agent, "Accept":"*/*"})
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as r:
+                      raw = r.read(5000001)
+                      print("PROFILE HTTP", r.status, "bytes", len(raw), "agent", agent, flush=True)
+                  if len(raw) > 5000000:
+                      raise ValueError()
+                  doc = yaml.safe_load(raw)
+                  if isinstance(doc, dict):
+                      nodes = doc.get("proxies") or []
+                      providers = doc.get("proxy-providers") or {}
+                      print("PROFILE inline nodes", len(nodes), "providers", len(providers), flush=True)
+                      if isinstance(providers, dict):
+                          for v in providers.values():
+                              if isinstance(v, dict):
+                                  print("PROFILE provider type", v.get("type") if v.get("type") in ("http","file","inline") else "other", "same URL", v.get("url") == source, "custom headers", bool(v.get("header")), flush=True)
+                      return doc
+                  print("PROFILE is not a YAML mapping", flush=True)
+              except Exception as e:
+                  print("PROFILE request/parse failed", type(e).__name__, flush=True)
+              return {}
+
+          doc = read_profile("clash-verge/v2.5.10")
+          with tempfile.TemporaryDirectory() as temp:
+              home = pathlib.Path(temp)
+              # Only load the documented HTTP provider, not arbitrary upstream
+              # rules, listeners, local paths, or third-party scripts.
+              cfg = {
+                  "allow-lan": False,
+                  "mode": "rule",
+                  "log-level": "warning",
+                  "external-controller": "127.0.0.1:19090",
+                  "proxy-providers": {
+                      "fresh": {"type": "http", "url": source, "path": "./provider.yaml",
+                                "interval": 3600, "health-check": {"enable": False}}
+                  },
+                  "proxy-groups": [{"name": "test", "type": "select", "use": ["fresh"]}],
+                  "rules": ["MATCH,DIRECT"]
+              }
+              (home / "config.yaml").write_text(yaml.safe_dump(cfg))
+              with (home / "core.log").open("w") as log:
+                  p = subprocess.Popen(["./mihomo","-d",str(home),"-f",str(home / "config.yaml")], stdout=log, stderr=log)
+                  try:
+                      result = None
+                      for i in range(25):
+                          if p.poll() is not None:
+                              break
+                          try:
+                              with urllib.request.urlopen("http://127.0.0.1:19090/providers/proxies/fresh", timeout=2) as r:
+                                  result = json.load(r)
+                              if result.get("proxies"):
+                                  break
+                          except Exception:
+                              pass
+                          time.sleep(1)
+                      proxies = result.get("proxies", []) if isinstance(result, dict) else []
+                      real = [v for v in proxies if isinstance(v,dict) and v.get("type","").lower() not in ("direct","reject","compatible","pass","dns")]
+                      print("CORE API reachable", result is not None, "loaded real nodes", len(real), flush=True)
+                      cached = home / "provider.yaml"
+                      print("CORE provider cache created", cached.exists(), flush=True)
+                      if cached.exists():
+                          try:
+                              data = yaml.safe_load(cached.read_text())
+                              if isinstance(data,dict):
+                                  print("CORE cached inline nodes", len(data.get("proxies") or []), flush=True)
+                          except Exception:
+                              print("CORE cache not YAML mapping", flush=True)
+                  finally:
+                      if p.poll() is None:
+                          p.terminate()
+                          try:
+                              p.wait(timeout=5)
+                          except subprocess.TimeoutExpired:
+                              p.kill()
+                              p.wait()
+              # Core logs may contain credentials: only report fixed indicators.
+              log = (home / "core.log").read_text(errors="replace").lower()
+              print("CORE diagnostics: empty/no proxies", any(s in log for s in ("no proxies", "empty proxy", "no proxy", "does not contain any proxy")), "provider error", "provider" in log and "error" in log, "fatal", "fatal" in log, flush=True)
+              print("DIAGNOSIS finished; no deployment performed", flush=True)
+          PY
