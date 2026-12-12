@@ -62,6 +62,12 @@ def parse(data):
         document = yaml.safe_load(data)
     except yaml.YAMLError:
         document = None
+    if isinstance(document, dict):
+        print("Subscription structure: YAML mapping; has proxies list:", isinstance(document.get("proxies"), list), "; has proxy-providers:", bool(document.get("proxy-providers")), "; has error:", bool(document.get("error")))
+    elif isinstance(document, list):
+        print("Subscription structure: YAML list; entries:", len(document))
+    else:
+        print("Subscription structure: not Clash YAML mapping/list")
     if isinstance(document, dict) and isinstance(document.get("proxies"), list):
         nodes = document["proxies"]
     elif isinstance(document, list):
@@ -100,7 +106,7 @@ def parse(data):
         return list(dict.fromkeys(links))
     links = list(dict.fromkeys(x for x in (uri(p) for p in nodes if isinstance(p, dict)) if x))
     if not links:
-        raise ValueError("No supported nodes found")
+        raise ValueError("No supported nodes found; YAML proxy count: " + str(len(nodes)) + "; proxy types: " + str(sorted({str(p.get("type", "<missing>")) for p in nodes if isinstance(p, dict)})))
     return links
 
 def main():
