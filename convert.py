@@ -56,7 +56,7 @@ def uri(p):
         return typ + "://" + quote(str(key), safe="") + "@" + host + ":" + str(port) + "?" + urlencode(params) + "#" + name
     return None
 
-def parse(data):
+def parse(data, allow_providers=True):
     # Support both Clash YAML and simple share-link subscriptions.
     try:
         document = yaml.safe_load(data)
@@ -105,6 +105,29 @@ def parse(data):
             raise ValueError("No supported share links or Clash/Surge proxies")
         return list(dict.fromkeys(links))
     links = list(dict.fromkeys(x for x in (uri(p) for p in nodes if isinstance(p, dict)) if x))
+    if allow_providers and isinstance(document, dict):
+        providers = document.get("proxy-providers") or {}
+        if isinstance(providers, dict):
+            print("HTTP proxy provider count:", sum(
+                isinstance(v, dict) and v.get("type") == "http" and bool(v.get("url"))
+                for v in providers.values()))
+            for provider in providers.values():
+                if not isinstance(provider, dict) or provider.get("type") != "http" or not provider.get("url"):
+                    continue
+                url = str(provider["url"])
+                if not url.startswith("https://"):
+                    raise ValueError("Proxy provider URL must use HTTPS")
+                try:
+                    with urlopen(Request(url, headers={"User-Agent": "clash.meta", "Accept": "*/*"}), timeout=45) as response:
+                        raw = response.read(5_000_001)
+                    if len(raw) > 5_000_000:
+                        raise ValueError("Proxy provider file too large")
+                    provider_links = parse(raw.decode("utf-8-sig"), allow_providers=False)
+                    links.extend(provider_links)
+                    print("Proxy provider converted:", len(provider_links), "nodes")
+                except Exception as exc:
+                    print("Proxy provider failed:", type(exc).__name__)
+    links = list(dict.fromkeys(links))
     if not links:
         raise ValueError("No supported nodes found; YAML proxy count: " + str(len(nodes)) + "; proxy types: " + str(sorted({str(p.get("type", "<missing>")) for p in nodes if isinstance(p, dict)})))
     return links
