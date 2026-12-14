@@ -17,6 +17,24 @@ def uri(p):
         return None
     host = str(server)
     host = "[" + host + "]" if ":" in host and not host.startswith("[") else host
+    if typ == "anytls":
+        password = p.get("password")
+        if password is None or str(password) == "":
+            return None
+        # Match v2rayN's AnytlsFmt.Resolve and shared TLS query parser.
+        params = {"security": "tls",
+                  "insecure": "1" if p.get("skip-cert-verify") is True else "0"}
+        sni = p.get("sni") or p.get("servername")
+        if sni:
+            params["sni"] = str(sni)
+        alpn = p.get("alpn")
+        if isinstance(alpn, list):
+            alpn = ",".join(str(value) for value in alpn)
+        if alpn:
+            params["alpn"] = str(alpn)
+        if p.get("client-fingerprint"):
+            params["fp"] = str(p["client-fingerprint"])
+        return "anytls://" + quote(str(password), safe="") + "@" + host + ":" + str(port) + "?" + urlencode(params, quote_via=quote) + "#" + name
     if typ == "ss":
         cipher, password = p.get("cipher") or p.get("method"), p.get("password")
         if not cipher or password is None:
@@ -78,7 +96,7 @@ def parse(data, depth=0, visited=None):
     elif isinstance(document, list):
         nodes = document
     else:
-        allowed = ("ss://", "vmess://", "trojan://", "vless://")
+        allowed = ("ss://", "vmess://", "trojan://", "vless://", "anytls://")
         links = [x.strip() for x in data.splitlines() if x.strip().startswith(allowed)]
         if not links:
             try:
