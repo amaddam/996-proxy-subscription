@@ -12,42 +12,166 @@ permissions:
 jobs:
   diagnose:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install 'PyYAML==6.0.2'
-      - name: Inspect node schemas without logging credentials
+      - name: Install official cores
+        run: |
+          python -m pip install 'PyYAML==6.0.2'
+          curl -fsSL --retry 2 https://github.com/SagerNet/sing-box/releases/download/v1.14.9/sing-box-1.14.9-linux-amd64.tar.gz | tar -xz
+          cp sing-box-1.14.9-linux-amd64/sing-box /tmp/diag-sing-box
+          curl -fsSL --retry 2 https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-linux-amd64-compatible-v1.19.35.gz | gzip -d > /tmp/diag-mihomo
+          chmod 700 /tmp/diag-sing-box /tmp/diag-mihomo
+          /tmp/diag-sing-box version | head -n 2
+          /tmp/diag-mihomo -v
+      - name: Compare original Clash nodes with deployed subscription
         env:
           CLASH_SUB_URL: ${{ secrets.CLASH_SUB_URL }}
         run: |
-          python - <<'PY'
-          import os, urllib.request, collections
+          umask 077
+          python -u - <<'PY'
+          import base64, collections, concurrent.futures, fnmatch, ipaddress, json, os, socket, subprocess, tempfile, time, urllib.parse, urllib.request
+          from pathlib import Path
           import yaml
-          src = os.environ["CLASH_SUB_URL"].strip()
-          types = {"ss","ssr","vmess","vless","trojan","hysteria","hysteria2","hy2","tuic","wireguard","socks5","http","https","anytls","snell","ssh","mieru","naive","direct","reject"}
-          fields = {"server","port","ports","name","password","auth","auth-str","uuid","cipher","method","protocol","protocol-param","obfs","obfs-param","obfs-password","plugin","plugin-opts","tls","sni","servername","skip-cert-verify","alpn","network","ws-opts","grpc-opts","h2-opts","http-opts","reality-opts","client-fingerprint","fingerprint","flow","alterId","up","down","udp","token","username","congestion-controller","udp-relay-mode","heartbeat-interval","reduce-rtt","disable-sni","request-timeout","fast-open","idle-session-check-interval","idle-session-timeout","min-idle-session","ip","ipv6","private-key","public-key","pre-shared-key","reserved","mtu","dns","remote-dns-resolve","dialer-proxy","smux","packet-encoding"}
-          for agent in ("Clash/1.18.0","clash-verge/v2.5.10"):
+          def fetch(url):
+              with urllib.request.urlopen(urllib.request.Request(url,headers={"User-Agent":"Clash/1.18.0","Accept":"*/*"}),timeout=30) as r:
+                  return r.read(5_000_001)
+          def category(text):
+              text=text.lower()
+              for label, terms in [
+                ("DNS",("no such host","nxdomain","name resolution","lookup ","resolve domain","failed to resolve","dns:")),
+                ("TLS",("certificate","handshake","tls:","x509")),
+                ("AUTH",("authentication","invalid password","unauthorized")),
+                ("REFUSED",("connection refused",)),
+                ("TIMEOUT",("timed out","timeout","deadline exceeded")),
+                ("RESET",("connection reset","broken pipe","unexpected eof")),
+                ("CONFIG",("decode config","parse config","unknown field","unsupported","invalid config","invalid argument","initialize outbound")),
+                ("UNREACHABLE",("network is unreachable","no route to host"))]:
+                  if any(t in text for t in terms): return label
+              return "OTHER"
+          try:
+              doc=yaml.safe_load(fetch(os.environ["CLASH_SUB_URL"].strip()))
+              proxies=[p for p in doc.get("proxies",[]) if p.get("type")=="anytls"]
+              wire=base64.b64decode(fetch("https://proxy-subscription-996.lrns.workers.dev/clash.txt")).decode()
+          except Exception as e:
+              print("FETCH_ERROR",type(e).__name__)
+              raise SystemExit(1)
+          links={}
+          for line in wire.splitlines():
+              if line.startswith("anytls://"):
+                  u=urllib.parse.urlsplit(line)
+                  links[urllib.parse.unquote(u.fragment)] = u
+          hosts=doc.get("hosts") or {}
+          dns=doc.get("dns") or {}
+          print("ORIGINAL_NODE_COUNT",len(proxies),"DEPLOYED_ANYTLS_COUNT",len(links))
+          print("DISTINCT_SERVER_COUNT",len({str(p.get("server")) for p in proxies}),"DISTINCT_PORT_COUNT",len({p.get("port") for p in proxies}))
+          print("HOSTS_COUNT",len(hosts),"DNS_ENABLED",bool(dns.get("enable")),"HOSTS_USE",dns.get("use-hosts"),"DNS_POLICY_COUNT",len(dns.get("nameserver-policy") or {}))
+          def mapping(host):
+              for k,v in hosts.items():
+                  if str(k)==host or fnmatch.fnmatchcase(host,str(k)):
+                      for val in (v if isinstance(v,list) else [v]):
+                          if isinstance(val,str):
+                              try:
+                                  return str(ipaddress.ip_address(val))
+                              except ValueError:
+                                  pass
+              return None
+          def compare(p,u):
+              q=urllib.parse.parse_qs(u.query)
+              get=lambda k,d="":q.get(k,[d])[0]
+              a=p.get("alpn") or []
+              a=",".join(str(x) for x in a) if isinstance(a,list) else str(a)
+              return {
+                  "address":str(p["server"]).lower()==str(u.hostname).lower(),
+                  "port":int(p["port"])==u.port,
+                  "password":str(p["password"])==urllib.parse.unquote(u.netloc.rsplit("@",1)[0]),
+                  "sni":str(p.get("sni") or p.get("servername") or "")==get("sni"),
+                  "alpn":a==get("alpn"),
+                  "fingerprint":str(p.get("client-fingerprint") or "")==get("fp"),
+                  "insecure":(p.get("skip-cert-verify") is True)==(get("insecure")=="1"),
+                  "tls":get("security")=="tls"}
+          diffs=collections.Counter()
+          for p in proxies:
+              u=links.get(str(p.get("name")))
+              if u is None:
+                  diffs["missing_node"]+=1
+                  continue
+              for key,ok in compare(p,u).items():
+                  if not ok: diffs[key]+=1
+          print("CONVERSION_MISMATCHES",dict(diffs))
+          print("HOSTS_MAPPED_NODES",sum(mapping(str(p["server"])) is not None for p in proxies))
+          for i,host in enumerate(dict.fromkeys(str(p["server"]) for p in proxies)):
+              if i>=4: break
               try:
-                  with urllib.request.urlopen(urllib.request.Request(src,headers={"User-Agent":agent,"Accept":"*/*"}),timeout=30) as r:
-                      raw=r.read(5000001)
-                  doc=yaml.safe_load(raw)
-                  nodes=doc.get("proxies") or [] if isinstance(doc,dict) else []
-                  print("PROFILE",agent,"bytes",len(raw),"nodes",len(nodes),flush=True)
-                  counts=collections.Counter()
-                  schemas=collections.defaultdict(collections.Counter)
-                  for p in nodes:
-                      if not isinstance(p,dict): continue
-                      t=str(p.get("type","")).lower()
-                      t=t if t in types else "other"
-                      counts[t]+=1
-                      schemas[t][tuple(sorted(set(p)&fields))]+=1
-                  print("TYPE_COUNTS",dict(counts),flush=True)
-                  for t, schema in schemas.items():
-                      for keys,n in schema.items():
-                          print("NODE_SCHEMA",t,n,",".join(keys),flush=True)
-                  print("PROVIDERS",len(doc.get("proxy-providers") or {}) if isinstance(doc,dict) else 0,flush=True)
-              except Exception as e:
-                  print("PROFILE_ERROR",agent,type(e).__name__,flush=True)
+                  socket.getaddrinfo(host,None)
+                  print("SYSTEM_DNS",i+1,"OK","STATIC_MAPPING",bool(mapping(host)))
+              except OSError:
+                  print("SYSTEM_DNS",i+1,"FAILED","STATIC_MAPPING",bool(mapping(host)))
+          def test(i,p,u,mode,port):
+              with tempfile.TemporaryDirectory() as d:
+                  config=Path(d)/"config"
+                  if mode=="mihomo":
+                      node=dict(p)
+                      node["name"]="test"
+                      cfg={"mixed-port":port,"bind-address":"127.0.0.1","allow-lan":False,"mode":"rule","log-level":"warning","hosts":hosts,"proxies":[node],"rules":["MATCH,test"]}
+                      if dns: cfg["dns"]=dns
+                      config.write_text(yaml.safe_dump(cfg))
+                      command=["/tmp/diag-mihomo","-d",d,"-f",str(config)]
+                  else:
+                      q=urllib.parse.parse_qs(u.query)
+                      g=lambda k,d="":q.get(k,[d])[0]
+                      tls={"enabled":True,"insecure":g("insecure")=="1"}
+                      if g("sni"): tls["server_name"]=g("sni")
+                      if g("alpn"): tls["alpn"]=g("alpn").split(",")
+                      if g("fp") and mode!="sing-no-fp": tls["utls"]={"enabled":True,"fingerprint":g("fp")}
+                      server=u.hostname
+                      if mode=="sing-mapped":
+                          server=mapping(server) or server
+                          if not g("sni"): tls["server_name"]=u.hostname
+                      out={"type":"anytls","tag":"test","server":server,"server_port":u.port or 443,"password":urllib.parse.unquote(u.netloc.rsplit("@",1)[0]),"tls":tls}
+                      cfg={"log":{"level":"warn"},"dns":{"servers":[{"type":"local","tag":"local"}],"final":"local"},"inbounds":[{"type":"mixed","tag":"in","listen":"127.0.0.1","listen_port":port}],"outbounds":[out],"route":{"final":"test","default_domain_resolver":"local"}}
+                      config.write_text(json.dumps(cfg))
+                      command=["/tmp/diag-sing-box","run","-c",str(config)]
+                  with tempfile.TemporaryFile() as logs:
+                      proc=subprocess.Popen(command,stdout=logs,stderr=logs)
+                      try:
+                          ready=False
+                          for _ in range(40):
+                              if proc.poll() is not None: break
+                              try:
+                                  with socket.create_connection(("127.0.0.1",port),timeout=.2): ready=True
+                                  break
+                              except OSError: time.sleep(.15)
+                          if ready:
+                              req=subprocess.run(["curl","-sS","--noproxy","","--proxy",f"http://127.0.0.1:{port}","--connect-timeout","8","--max-time","12","-o","/dev/null","-w","%{http_code}","https://www.gstatic.com/generate_204"],capture_output=True,text=True,timeout=14)
+                              code=req.stdout.strip()
+                              ok=code=="204" and req.returncode==0
+                              error="" if ok else req.stderr
+                              time.sleep(.3)
+                          else: ok=False; code="STARTUP"; error=""
+                      except subprocess.TimeoutExpired:
+                          ok=False; code="TIMEOUT"; error="timeout"
+                      finally:
+                          if proc.poll() is None:
+                              proc.terminate()
+                              try: proc.wait(timeout=2)
+                              except subprocess.TimeoutExpired: proc.kill();proc.wait()
+                          logs.seek(0)
+                          safe_log=logs.read().decode(errors="replace")
+                      print("PROBE",i,mode,"PASS" if ok else "FAIL",code,"-" if ok else category(safe_log+" "+error),flush=True)
+                      return ok
+          samples=[(i,p,links.get(str(p.get("name")))) for i,p in enumerate(proxies,1) if links.get(str(p.get("name")))]
+          samples=samples[:3]
+          jobs=[]
+          for i,p,u in samples:
+              jobs.extend([(i,p,u,"mihomo"),(i,p,u,"sing")])
+              if mapping(str(p["server"])): jobs.append((i,p,u,"sing-mapped"))
+              if p.get("client-fingerprint"): jobs.append((i,p,u,"sing-no-fp"))
+          with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+              futures=[pool.submit(test,*job,19000+i) for i,job in enumerate(jobs)]
+              for f in futures:
+                  try: f.result()
+                  except Exception as e: print("PROBE_EXCEPTION",type(e).__name__)
           PY
