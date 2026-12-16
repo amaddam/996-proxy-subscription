@@ -163,12 +163,23 @@ jobs:
                       print("PROBE",i,mode,"PASS" if ok else "FAIL",code,"-" if ok else category(safe_log+" "+error),flush=True)
                       return ok
           samples=[(i,p,links.get(str(p.get("name")))) for i,p in enumerate(proxies,1) if links.get(str(p.get("name")))]
-          samples=samples[:3]
+          def direct_tcp(pair):
+              host,port=pair
+              try:
+                  with socket.create_connection((host,port),timeout=7):
+                      return "PASS"
+              except OSError as e:
+                  return category(str(e))
+          endpoints=list(dict.fromkeys((str(p["server"]),int(p["port"])) for p in proxies))
+          with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+              counts=collections.Counter(pool.map(direct_tcp,endpoints))
+          print("DIRECT_TCP_ENDPOINTS",len(endpoints),dict(counts))
+          # Probe every original node and its deployed representation.
           jobs=[]
           for i,p,u in samples:
               jobs.extend([(i,p,u,"mihomo"),(i,p,u,"sing")])
               if mapping(str(p["server"])): jobs.append((i,p,u,"sing-mapped"))
-              if p.get("client-fingerprint"): jobs.append((i,p,u,"sing-no-fp"))
+              if i<=3 and p.get("client-fingerprint"): jobs.append((i,p,u,"sing-no-fp"))
           with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
               futures=[pool.submit(test,*job,19000+i) for i,job in enumerate(jobs)]
               for f in futures:
